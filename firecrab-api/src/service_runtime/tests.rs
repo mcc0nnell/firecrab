@@ -912,11 +912,36 @@ async fn replicas_inherit_the_group_before_boot_and_redeploy_with_the_same_selec
 #[tokio::test]
 async fn failed_app_health_deletes_the_booted_replica_and_records_the_reason() {
     let directory = crate::firecracker::test_support::short_tempdir();
-    let (state, id, spec, _) = bootable_service(directory.path()).await;
+    let (state, id, mut spec, _) = bootable_service(directory.path()).await;
+    // The replica must never pass its app health check. The default `services`
+    // network is 172.30.0.0/24, and on a host where that subnet belongs to a
+    // real bridge an unrelated listener can answer the probe. Lease the
+    // replica from a loopback network instead, as the other health-check
+    // tests do, and serve 503 from a port this test owns so the probe always
+    // reaches a definite failure.
+    let unhealthy = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    spec.port = unhealthy.local_addr().unwrap().port();
+    let unhealthy = tokio::spawn(async move {
+        axum::serve(
+            unhealthy,
+            axum::Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+        )
+        .await
+        .unwrap();
+    });
+    let network: firecrab_api_types::MicroNetworkResponse =
+        serde_json::from_value(serde_json::json!({
+            "id":Uuid::new_v4(),"name":"services","subnetCidr":"127.0.0.0/24",
+            "gateway":"127.0.0.1","internetEnabled":true,"uplink":null,
+            "ipv6Cidr":null,"ipv6Gateway":null,"ipv6AddressMode":null,"ipv6Egress":null
+        }))
+        .unwrap();
+    state.store.insert_micro_network(&network).unwrap();
     // Exercise VM lifecycle with the loopback manifest fixture after the AUTH
     // boundary. Separate API tests reject loopback images and revoked accounts.
     let mut queued = deployment(id);
     queued.spec = spec;
+    queued.request.micro_network_id = Some(network.id);
     queued.request.host_port = free_port_range(queued.spec.replicas);
     save(&state, &queued).await.unwrap();
     let task_state = state.clone();
@@ -962,6 +987,7 @@ async fn failed_app_health_deletes_the_booted_replica_and_records_the_reason() {
         services.id,
         "the services network is reused"
     );
+    unhealthy.abort();
 }
 
 #[tokio::test]

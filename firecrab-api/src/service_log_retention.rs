@@ -311,11 +311,17 @@ mod tests {
         .unwrap();
         fs::write(path.join("app.status"), b"inactive").unwrap();
         fs::write(path.join("app.lock"), b"").unwrap();
+        // The shim creates these files with mode 0600; `fs::write` would leave
+        // them group-writable under umask 0002, which the pruner rejects.
+        for name in ["exit.json", "app.status", "app.lock"] {
+            fs::set_permissions(path.join(name), fs::Permissions::from_mode(0o600)).unwrap();
+        }
         path
     }
 
     fn old_file(path: &Path) {
         fs::write(path, b"application output").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
         filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(1, 0)).unwrap();
     }
 
