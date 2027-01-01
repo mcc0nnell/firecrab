@@ -34,6 +34,20 @@ struct Activity {
     busy: bool,
 }
 
+/// Releases the host-work lock explicitly when an idle check ends.
+///
+/// A process forked by another thread briefly shares open file descriptors
+/// until it execs. Closing only this descriptor would leave the lock held by
+/// that child, and the next idle check would skip itself. Unlocking releases
+/// the lock for every shared copy, as controller::HostWork does.
+struct HostWorkGuard(std::fs::File);
+
+impl Drop for HostWorkGuard {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
 pub struct Controller<B> {
     backend: Arc<B>,
     home: PathBuf,
@@ -155,7 +169,7 @@ impl<B: Backend> Controller<B> {
             return;
         }
         let host_work = self.home.join("runtime/host-work.lock");
-        let Ok(_host_guard) = std::fs::OpenOptions::new()
+        let Ok(host_guard) = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
@@ -164,9 +178,10 @@ impl<B: Backend> Controller<B> {
         else {
             return;
         };
-        if fs2::FileExt::try_lock_exclusive(&_host_guard).is_err() {
+        if fs2::FileExt::try_lock_exclusive(&host_guard).is_err() {
             return;
         }
+        let _host_guard = HostWorkGuard(host_guard);
         let url = format!("http://{}/api/micromanager/activity", self.upstream);
         match self.client.get(url).send().await {
             Ok(response) if response.status().is_success() => {

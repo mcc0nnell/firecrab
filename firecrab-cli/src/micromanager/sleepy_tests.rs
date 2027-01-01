@@ -138,9 +138,13 @@ async fn idle_requires_no_jobs_leases_or_host_work_and_valid_guest_report() {
     valid.store(true, Ordering::SeqCst);
     let file = std::fs::File::create(root.path().join("runtime/host-work.lock")).unwrap();
     fs2::FileExt::lock_shared(&file).unwrap();
+    // A duplicate descriptor models a child forked by another thread before exec.
+    let inherited = file.try_clone().unwrap();
     controller.idle(Duration::ZERO).await;
     assert_eq!(fake.stops.load(Ordering::SeqCst), 0);
+    fs2::FileExt::unlock(&file).unwrap();
     drop(file);
+    drop(inherited);
     controller.idle(Duration::ZERO).await;
     assert_eq!(fake.stops.load(Ordering::SeqCst), 1);
     assert_eq!(controller.status().state, "sleeping");
@@ -275,4 +279,24 @@ async fn host_shell_lease_and_websocket_tunnel_inhibit_sleep_until_disconnect() 
     assert_eq!(fake.wakes.load(Ordering::SeqCst), 2);
     server.abort();
     guest_task.abort();
+}
+
+#[tokio::test]
+async fn idle_releases_host_work_lock_shared_with_a_forked_child() {
+    let root = home();
+    let path = root.path().join("runtime/host-work.lock");
+    let file = std::fs::File::create(&path).unwrap();
+    fs2::FileExt::try_lock_exclusive(&file).unwrap();
+    let inherited = file.try_clone().unwrap();
+    let other = std::fs::File::open(&path).unwrap();
+
+    let guard = HostWorkGuard(file);
+    assert!(fs2::FileExt::try_lock_exclusive(&other).is_err());
+    drop(guard);
+    assert!(
+        fs2::FileExt::try_lock_exclusive(&other).is_ok(),
+        "a duplicated descriptor must not keep the lock after the idle check ends"
+    );
+    fs2::FileExt::unlock(&other).unwrap();
+    drop(inherited);
 }

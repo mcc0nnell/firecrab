@@ -32,6 +32,102 @@ struct Fixture {
     source: tempfile::TempDir,
     home: tempfile::TempDir,
     port: u16,
+    _port_lease: PortLease,
+}
+
+/// A dashboard test port that no other live fixture can receive.
+///
+/// Ports chosen by binding port 0 come from the OS ephemeral range and are
+/// released before the dashboard binds them. A parallel test, or any outgoing
+/// connection, can then take the same port. Fixture ports are instead taken
+/// from outside the ephemeral range, and a lock file keeps them reserved for
+/// the life of the fixture, across threads and concurrent test processes.
+struct PortLease {
+    file: fs::File,
+}
+
+impl Drop for PortLease {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
+}
+
+fn ephemeral_range() -> (u16, u16) {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(text) = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range") {
+            let mut values = text
+                .split_whitespace()
+                .filter_map(|v| v.parse::<u16>().ok());
+            if let (Some(low), Some(high)) = (values.next(), values.next()) {
+                return (low, high);
+            }
+        }
+        (32768, 60999)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        (49152, 65535)
+    }
+}
+
+fn port_lease_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        #[cfg(unix)]
+        let name = {
+            use std::os::unix::fs::MetadataExt;
+            let probe = tempfile::tempdir().unwrap();
+            let uid = fs::metadata(probe.path()).unwrap().uid();
+            format!("firecrab-dashboard-test-ports-{uid}")
+        };
+        #[cfg(not(unix))]
+        let name = "firecrab-dashboard-test-ports".to_owned();
+        #[cfg(unix)]
+        let base = PathBuf::from("/tmp");
+        #[cfg(not(unix))]
+        let base = std::env::temp_dir();
+        let dir = base.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    })
+    .clone()
+}
+
+fn lease_port() -> (u16, PortLease) {
+    static NEXT: std::sync::Mutex<Option<usize>> = std::sync::Mutex::new(None);
+    let (low, high) = ephemeral_range();
+    let candidates: Vec<u16> = (21000..=65535u16)
+        .filter(|port| !(low..=high).contains(port))
+        .collect();
+    assert!(
+        !candidates.is_empty(),
+        "no ports outside the ephemeral range"
+    );
+    let mut next = NEXT.lock().unwrap_or_else(|p| p.into_inner());
+    let start = next.unwrap_or_else(|| (std::process::id() as usize * 97) % candidates.len());
+    for offset in 0..candidates.len() {
+        let index = (start + offset) % candidates.len();
+        let port = candidates[index];
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(port_lease_dir().join(format!("{port}.lock")))
+            .unwrap();
+        if fs2::FileExt::try_lock_exclusive(&file).is_err() {
+            continue;
+        }
+        let lease = PortLease { file };
+        if TcpListener::bind(("127.0.0.1", port)).is_ok()
+            && TcpListener::bind(("0.0.0.0", port)).is_ok()
+        {
+            *next = Some(index + 1);
+            return (port, lease);
+        }
+    }
+    panic!("no free dashboard test port");
 }
 
 impl Fixture {
@@ -57,15 +153,12 @@ impl Fixture {
             dependency_revision(&frontend).unwrap(),
         )
         .unwrap();
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let (port, port_lease) = lease_port();
         Self {
             source,
             home: tempfile::tempdir().unwrap(),
             port,
+            _port_lease: port_lease,
         }
     }
 
@@ -681,4 +774,30 @@ fn connected_dashboard_records_cannot_select_another_instances_backend() {
     };
     fs::write(path, serde_json::to_vec(&wrong).unwrap()).unwrap();
     assert!(connected_session(&instance).is_err());
+}
+
+#[test]
+fn fixture_ports_are_exclusive_and_outside_the_ephemeral_range() {
+    let (low, high) = ephemeral_range();
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            std::thread::spawn(|| {
+                (0..4)
+                    .map(|_| {
+                        let (port, lease) = lease_port();
+                        (port, lease)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let leases: Vec<_> = handles
+        .into_iter()
+        .flat_map(|handle| handle.join().unwrap())
+        .collect();
+    let mut ports = std::collections::HashSet::new();
+    for (port, _) in &leases {
+        assert!(!(low..=high).contains(port), "{port} is an ephemeral port");
+        assert!(ports.insert(*port), "{port} was leased twice");
+    }
 }

@@ -107,6 +107,8 @@ pub fn start(home: &Path) -> Result<(), Error> {
             "Wait for host-side builds/shell work before applying resource changes".into(),
         )
     })?;
+    // Release explicitly so a child forked by another thread cannot keep the lock.
+    let _host_work = HostWork(host_work);
     if active(home) && (resources_changed || revision_changed) {
         platform::pause().map_err(Error::Native)?;
         match control(home, "reconfigure") {
