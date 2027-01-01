@@ -274,9 +274,9 @@ Use [pause/resume operations](../guides/operations.md#pause-and-resume-a-microvm
 | Command | Endpoint |
 | --- | --- |
 | `firecrab pool list [--json]` | `GET /api/pools` |
-| `firecrab pool create --name NAME --template ALIAS --network UUID --min-ready N --max-size N [--lease-ttl SECONDS] [--cpu N] [--ram MIB] [--disk-gb GIB] [--egress internet\|isolated] [--storage-root ID] [--json]` | `POST /api/pools` |
+| `firecrab pool create --name NAME --template ALIAS --network UUID --min-ready N --max-size N [--lease-ttl SECONDS] [--cpu N] [--ram MIB] [--disk-gb GIB] [--egress internet\|isolated] [--storage-root ID] [--ssh-authorized-key KEY]... [--ssh-authorized-keys-file PATH] [--json]` | `POST /api/pools` |
 | `firecrab pool show POOL [--json]` | `GET /api/pools/{id}` |
-| `firecrab pool update POOL [--min-ready N] [--max-size N] [--lease-ttl SECONDS] [--json]` | `PATCH /api/pools/{id}` |
+| `firecrab pool update POOL [--min-ready N] [--max-size N] [--lease-ttl SECONDS] [--ssh-authorized-key KEY]... [--ssh-authorized-keys-file PATH \| --clear-ssh-authorized-keys] [--json]` | `PATCH /api/pools/{id}` |
 | `firecrab pool delete POOL [--json]` | `DELETE /api/pools/{id}` |
 | `firecrab pool acquire POOL [--idempotency-key KEY] [--json]` | `POST /api/pools/{id}/acquire` |
 | `firecrab pool leases POOL [--json]` | `GET /api/pools/{id}/leases` |
@@ -285,6 +285,11 @@ Use [pause/resume operations](../guides/operations.md#pause-and-resume-a-microvm
 `POOL` is a pool UUID or name. `pool acquire --idempotency-key KEY` makes a retry return the same
 lease instead of a second VM; the printed lease names the `firecrab vm console` command for its VM.
 See [API: Pools](api.md#pools) for sizing, TTL, and release rules.
+
+`--ssh-authorized-key` may be repeated and is combined with the lines of `--ssh-authorized-keys-file`
+(blank lines and `#` comments skipped). On `pool update`, these options replace the pool's extra
+key list, and `--clear-ssh-authorized-keys` removes every extra key. The keys apply to members
+that start after the change.
 
 Pool acquire always sends an idempotency key. If `--idempotency-key` is omitted, the CLI generates
 one. On failure it prints a retry command with that key; use it to recover the same lease.

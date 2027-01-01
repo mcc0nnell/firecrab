@@ -3,4 +3,6 @@ export type UpdatePoolRequest = {
   minReady?: number;
   maxSize?: number;
   leaseTtlSeconds?: number;
+  /** Replaces the extra SSH public keys; an empty list removes them. */
+  sshAuthorizedKeys?: Array<string>;
 };

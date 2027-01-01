@@ -23,4 +23,6 @@ export type PoolResponse = {
   /** Most recent failure creating or booting a member. */
   lastError?: string;
   createdAtMs: number;
+  /** Extra OpenSSH public keys installed on every member at start. */
+  sshAuthorizedKeys: Array<string>;
 };

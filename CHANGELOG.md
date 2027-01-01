@@ -27,6 +27,15 @@ Entries land here as work merges, and move under the next version heading when t
 
 ### Added
 
+- Pools accept extra SSH public keys in `sshAuthorizedKeys` on create and in
+  `sshAuthorizedKeys` on update (an empty list removes them). Firecrab writes them to
+  each member's `/root/.ssh/authorized_keys` after the per-VM operator key on every start, so
+  replacement members keep the extra access. Keys must be plain OpenSSH
+  public keys: options, private keys, and embedded newlines are rejected,
+  and duplicate keys are stored once. CLI: `firecrab pool create` and
+  `firecrab pool update` take `--ssh-authorized-key KEY` (repeatable) and
+  `--ssh-authorized-keys-file PATH`; update also takes
+  `--clear-ssh-authorized-keys`.
 - `firecrab vm run` creates a MicroVM and starts it in one step. It takes the
   options of `vm create`, waits up to `--timeout` seconds (default 120) for
   `running`, and exits 1 when the VM fails or is still starting. `--no-wait`

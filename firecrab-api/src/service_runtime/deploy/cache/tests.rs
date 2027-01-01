@@ -142,6 +142,7 @@ async fn durable_vm_and_pool_users_and_inflight_template_readers_block_collectio
         lease_ttl_seconds: 60,
         deleting: false,
         created_at_ms: 0,
+        ssh_authorized_keys: Vec::new(),
     };
     state.store.insert_pool(&pool).unwrap();
     assert_eq!(collect(&state).await.unwrap(), 0);
