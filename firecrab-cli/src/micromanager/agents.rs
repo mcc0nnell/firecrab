@@ -468,9 +468,13 @@ impl Runtime {
         if let Some(guest) = &self.guest {
             return guest.command(&self.guest_script(args));
         }
-        let mut cmd = Command::new(self.program.as_ref().ok_or_else(|| {
+        let program = self.program.as_ref().ok_or_else(|| {
             invalid("Install Herdr on the native Firecrab host to run CLI agents")
-        })?);
+        })?;
+        #[cfg(all(test, unix))]
+        let mut cmd = program_command(program);
+        #[cfg(not(all(test, unix)))]
+        let mut cmd = Command::new(program);
         cmd.args(["--session", &self.session])
             .args(args)
             .env("HERDR_CONFIG_PATH", self.home.join("config.toml"))
@@ -1071,3 +1075,64 @@ mod tests;
 #[cfg(test)]
 #[path = "agents/qa/herdr.rs"]
 mod manual_qa;
+
+/// Builds the command that runs `program`.
+///
+/// Test fixtures write their fake `ssh`/`herdr` scripts and then execute them
+/// from parallel test threads. A child forked by another test between its own
+/// `fork` and `exec` still holds the write descriptor for that script, so the
+/// direct `execve` fails with `ETXTBSY`. Running a script through its shebang
+/// interpreter only reads the file, which avoids that race. Production builds
+/// always execute `program` directly.
+#[cfg(all(test, unix))]
+pub(crate) fn program_command(program: &std::path::Path) -> Command {
+    use std::io::Read;
+    let mut head = [0u8; 128];
+    let read = std::fs::File::open(program)
+        .and_then(|mut file| file.read(&mut head))
+        .unwrap_or(0);
+    let first_line = String::from_utf8_lossy(&head[..read]);
+    let first_line = first_line.lines().next().unwrap_or("");
+    if let Some(shebang) = first_line.strip_prefix("#!") {
+        let mut words = shebang.split_whitespace();
+        let interpreter = match words.next() {
+            Some("/usr/bin/env") => words.next(),
+            other => other,
+        };
+        if let Some(interpreter) = interpreter {
+            let mut command = Command::new(interpreter);
+            command.arg(program);
+            return command;
+        }
+    }
+    Command::new(program)
+}
+
+#[cfg(all(test, unix))]
+mod program_command_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn runs_a_script_while_a_writer_still_holds_it_open() {
+        let root = tempfile::tempdir().unwrap();
+        let script = root.path().join("fake-ssh");
+        let mut writer = std::fs::File::create(&script).unwrap();
+        use std::io::Write;
+        writer
+            .write_all(b"#!/usr/bin/env python3\nprint('script ran')\n")
+            .unwrap();
+        writer.flush().unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        #[cfg(target_os = "linux")]
+        {
+            let error = Command::new(&script).output().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::ExecutableFileBusy);
+        }
+        let output = program_command(&script).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "script ran");
+        drop(writer);
+    }
+}

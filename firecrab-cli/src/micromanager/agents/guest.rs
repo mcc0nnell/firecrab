@@ -138,6 +138,9 @@ impl Guest {
         let program = self.program.clone().unwrap_or(default);
         #[cfg(not(test))]
         let program = default;
+        #[cfg(all(test, unix))]
+        let mut command = crate::micromanager::agents::program_command(&program);
+        #[cfg(not(all(test, unix)))]
         let mut command = Command::new(program);
         command
             .args([
