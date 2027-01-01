@@ -1916,7 +1916,12 @@ async fn finish_run_start(
         if record.purpose == crate::model::VmPurpose::Queue {
             crate::queues::prepare_engine_disk(&store_for_shells, record.id, &rootfs)?;
         }
-        crate::guest_ssh::install_on_guest(&rootfs, &paths)
+        // Pool members also get their pool's extra keys, re-read on every
+        // start so a replacement VM picks up the pool's current setting.
+        let pool_keys = store_for_shells
+            .pool_ssh_keys_for_vm(record.id)
+            .map_err(|error| format!("pool SSH key lookup failed: {error}"))?;
+        crate::guest_ssh::install_on_guest_with_keys(&rootfs, &paths, &pool_keys)
             .map_err(|error| format!("guest SSH install failed: {error}"))?;
         if let Some(ref program) = guest_fastfetch {
             rootfs::install_guest_fastfetch(&rootfs, program.path());

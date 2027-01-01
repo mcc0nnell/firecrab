@@ -16,4 +16,6 @@ export type CreatePoolRequest = {
   /** Ceiling on members in any state, leased and draining included. */
   maxSize: number;
   leaseTtlSeconds: number;
+  /** Extra OpenSSH public keys installed on every member at start. */
+  sshAuthorizedKeys?: Array<string>;
 };

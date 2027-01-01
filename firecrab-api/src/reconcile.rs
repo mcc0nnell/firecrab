@@ -668,6 +668,7 @@ mod tests {
                 lease_ttl_seconds: 600,
                 deleting: false,
                 created_at_ms: 1,
+                ssh_authorized_keys: Vec::new(),
             })
             .unwrap();
         let mut ids = Vec::new();

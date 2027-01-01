@@ -56,6 +56,14 @@ pub enum Command {
         /// Storage root id; omitted uses the API's default root.
         #[arg(long)]
         storage_root: Option<String>,
+        /// Extra OpenSSH public key installed on every member at start
+        /// (repeatable).
+        #[arg(long = "ssh-authorized-key", value_name = "KEY")]
+        ssh_authorized_keys: Vec<String>,
+        /// File of extra OpenSSH public keys, one per line; blank lines and
+        /// lines starting with '#' are skipped.
+        #[arg(long = "ssh-authorized-keys-file", value_name = "PATH")]
+        ssh_authorized_keys_file: Option<std::path::PathBuf>,
         /// Emit the created pool as JSON.
         #[arg(long)]
         json: bool,
@@ -79,6 +87,17 @@ pub enum Command {
         /// Applies to leases acquired after the change.
         #[arg(long)]
         lease_ttl: Option<u32>,
+        /// Extra OpenSSH public key installed on every member at start
+        /// (repeatable). Replaces the pool's current list.
+        #[arg(long = "ssh-authorized-key", value_name = "KEY")]
+        ssh_authorized_keys: Vec<String>,
+        /// File of extra OpenSSH public keys, one per line; blank lines and
+        /// lines starting with '#' are skipped. Replaces the current list.
+        #[arg(long = "ssh-authorized-keys-file", value_name = "PATH")]
+        ssh_authorized_keys_file: Option<std::path::PathBuf>,
+        /// Remove every extra SSH public key from the pool.
+        #[arg(long, conflicts_with_all = ["ssh_authorized_keys", "ssh_authorized_keys_file"])]
+        clear_ssh_authorized_keys: bool,
         /// Emit the pool as JSON.
         #[arg(long)]
         json: bool,
@@ -132,6 +151,33 @@ pub enum Error {
     /// Name lookup found no matching pool.
     #[error("no pool named {0:?}")]
     PoolNotFound(String),
+    /// Could not read a key file.
+    #[error("failed to read SSH public keys from {path}: {source}")]
+    KeyFile {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Combines repeated key arguments with the lines of an optional key file.
+fn collect_keys(
+    mut keys: Vec<String>,
+    file: Option<&std::path::Path>,
+) -> Result<Vec<String>, Error> {
+    if let Some(path) = file {
+        let text = std::fs::read_to_string(path).map_err(|source| Error::KeyFile {
+            path: path.to_owned(),
+            source,
+        })?;
+        keys.extend(
+            text.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .map(str::to_owned),
+        );
+    }
+    Ok(keys)
 }
 
 /// Executes one `firecrab pool` command through the REST API.
@@ -153,8 +199,12 @@ pub fn run(client: &ApiClient, command: Command) -> Result<(), Error> {
             disk_gb,
             egress,
             storage_root,
+            ssh_authorized_keys,
+            ssh_authorized_keys_file,
             json,
         } => {
+            let ssh_authorized_keys =
+                collect_keys(ssh_authorized_keys, ssh_authorized_keys_file.as_deref())?;
             let request = CreatePoolRequest {
                 name,
                 template,
@@ -167,6 +217,7 @@ pub fn run(client: &ApiClient, command: Command) -> Result<(), Error> {
                 min_ready,
                 max_size,
                 lease_ttl_seconds: lease_ttl,
+                ssh_authorized_keys,
             };
             let pool: PoolResponse = client.post("/api/pools", &request)?;
             print_output(json, &pool, format_pool_human(&pool));
@@ -181,13 +232,27 @@ pub fn run(client: &ApiClient, command: Command) -> Result<(), Error> {
             min_ready,
             max_size,
             lease_ttl,
+            ssh_authorized_keys,
+            ssh_authorized_keys_file,
+            clear_ssh_authorized_keys,
             json,
         } => {
             let id = resolve_pool(client, &pool)?;
+            let ssh_authorized_keys = if clear_ssh_authorized_keys {
+                Some(Vec::new())
+            } else if ssh_authorized_keys.is_empty() && ssh_authorized_keys_file.is_none() {
+                None
+            } else {
+                Some(collect_keys(
+                    ssh_authorized_keys,
+                    ssh_authorized_keys_file.as_deref(),
+                )?)
+            };
             let request = UpdatePoolRequest {
                 min_ready,
                 max_size,
                 lease_ttl_seconds: lease_ttl,
+                ssh_authorized_keys,
             };
             let pool: PoolResponse = client.patch(&format!("/api/pools/{id}"), &request)?;
             print_output(json, &pool, format_pool_human(&pool));
@@ -319,6 +384,14 @@ fn format_pool_human(pool: &PoolResponse) -> String {
     )
     .unwrap();
     writeln!(out, "  lease ttl: {}s", pool.lease_ttl_seconds).unwrap();
+    for (index, key) in pool.ssh_authorized_keys.iter().enumerate() {
+        let label = if index == 0 {
+            "ssh keys: "
+        } else {
+            "          "
+        };
+        writeln!(out, "  {label}{key}").unwrap();
+    }
     if pool.deleting {
         writeln!(out, "  deleting:  yes").unwrap();
     }
@@ -427,6 +500,7 @@ mod tests {
             ],
             last_error: None,
             created_at_ms: 1,
+            ssh_authorized_keys: Vec::new(),
         }
     }
 

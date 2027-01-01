@@ -11,12 +11,13 @@
 //! start. Host keys are generated once on the host and re-injected after
 //! [`crate::rootfs::specialize_guest`] strips template-shared ones.
 
+pub mod authorized_keys;
 mod install;
 pub mod keys;
 pub mod service;
 pub mod verify;
 
-pub use install::install_on_guest;
+pub use install::install_on_guest_with_keys;
 pub use keys::{
     VmSshPaths, ensure_operator_key, host_fingerprint, pem_filename, relocate_ssh_artifacts,
 };

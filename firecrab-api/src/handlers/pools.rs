@@ -106,6 +106,14 @@ pub async fn create_pool(
             "must be 1-40 ASCII letters, numbers, '.', '_' or '-'".to_owned(),
         );
     }
+    let ssh_authorized_keys =
+        match crate::guest_ssh::authorized_keys::normalize_public_keys(&req.ssh_authorized_keys) {
+            Ok(keys) => keys,
+            Err(error) => {
+                fields.insert("sshAuthorizedKeys".to_owned(), error.to_string());
+                Vec::new()
+            }
+        };
     if req.template == crate::microboot::MICROBOOT_ALIAS {
         fields.insert("template".to_owned(), "is not supported".to_owned());
     }
@@ -155,6 +163,7 @@ pub async fn create_pool(
         min_ready: req.min_ready,
         max_size: req.max_size,
         lease_ttl_seconds: req.lease_ttl_seconds,
+        ssh_authorized_keys,
         deleting: false,
         created_at_ms: now_ms(),
     };
@@ -205,13 +214,27 @@ pub async fn update_pool(
     let min_ready = req.min_ready.unwrap_or(current.min_ready);
     let max_size = req.max_size.unwrap_or(current.max_size);
     let lease_ttl_seconds = req.lease_ttl_seconds.unwrap_or(current.lease_ttl_seconds);
-    let fields = validate_limits(min_ready, max_size, lease_ttl_seconds);
+    let mut fields = validate_limits(min_ready, max_size, lease_ttl_seconds);
+    let ssh_authorized_keys = match req.ssh_authorized_keys.as_deref() {
+        Some(keys) => match crate::guest_ssh::authorized_keys::normalize_public_keys(keys) {
+            Ok(keys) => Some(keys),
+            Err(error) => {
+                fields.insert("sshAuthorizedKeys".to_owned(), error.to_string());
+                None
+            }
+        },
+        None => None,
+    };
     if !fields.is_empty() {
         return Err(AppError::validation(fields, request_id.0));
     }
     let store = state.store.clone();
     let updated = blocking(request_id, move || {
-        store.update_pool_limits(id, min_ready, max_size, lease_ttl_seconds)
+        let updated = store.update_pool_limits(id, min_ready, max_size, lease_ttl_seconds)?;
+        if let (true, Some(keys)) = (updated, ssh_authorized_keys.as_deref()) {
+            store.update_pool_ssh_keys(id, keys)?;
+        }
+        Ok::<_, PoolStoreError>(updated)
     })
     .await?;
     if !updated {
@@ -525,6 +548,7 @@ while True:
             min_ready,
             max_size,
             lease_ttl_seconds: 600,
+            ssh_authorized_keys: Vec::new(),
         }
     }
 
@@ -1021,5 +1045,129 @@ while True:
             .unwrap_err();
 
         assert_eq!(status_of(error), StatusCode::BAD_REQUEST);
+    }
+
+    fn test_key(fill: u8, comment: &str) -> String {
+        use base64::Engine as _;
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&11u32.to_be_bytes());
+        blob.extend_from_slice(b"ssh-ed25519");
+        blob.extend_from_slice(&32u32.to_be_bytes());
+        blob.extend_from_slice(&[fill; 32]);
+        format!(
+            "ssh-ed25519 {} {comment}",
+            base64::engine::general_purpose::STANDARD.encode(blob)
+        )
+    }
+
+    #[tokio::test]
+    async fn pool_ssh_keys_are_validated_stored_updated_and_cleared() {
+        let directory = short_tempdir();
+        let (state, network) = pool_state(directory.path(), &format!("{BOOTS}{SERVE_LOOP}")).await;
+        let key = test_key(7, "pecos-yeti-sandbox");
+
+        let created = create(
+            &state,
+            CreatePoolRequest {
+                ssh_authorized_keys: vec![key.clone(), test_key(7, "duplicate comment")],
+                ..request(network, 0, 1)
+            },
+        )
+        .await;
+        assert_eq!(
+            created.ssh_authorized_keys,
+            vec![key.clone()],
+            "duplicates collapse"
+        );
+        assert_eq!(
+            pool(&state, created.id).await.ssh_authorized_keys,
+            vec![key.clone()]
+        );
+
+        for bad in [
+            format!("command=\"id\" {key}"),
+            format!("{key}\n{key}"),
+            "-----BEGIN OPENSSH PRIVATE KEY-----".to_owned(),
+            "ssh-ed25519 not-base64!".to_owned(),
+        ] {
+            let error = create_pool(
+                State(state.clone()),
+                rid(),
+                ValidatedJson(CreatePoolRequest {
+                    name: "bad-keys".to_owned(),
+                    ssh_authorized_keys: vec![bad.clone()],
+                    ..request(network, 0, 1)
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(status_of(error), StatusCode::BAD_REQUEST, "{bad:?}");
+
+            let error = update_pool(
+                State(state.clone()),
+                rid(),
+                Path(created.id.to_string()),
+                ValidatedJson(UpdatePoolRequest {
+                    ssh_authorized_keys: Some(vec![bad.clone()]),
+                    ..UpdatePoolRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(status_of(error), StatusCode::BAD_REQUEST, "{bad:?}");
+        }
+        assert_eq!(
+            pool(&state, created.id).await.ssh_authorized_keys,
+            vec![key.clone()],
+            "a rejected update leaves the stored keys alone"
+        );
+
+        let second = test_key(9, "second");
+        let updated = update_pool(
+            State(state.clone()),
+            rid(),
+            Path(created.id.to_string()),
+            ValidatedJson(UpdatePoolRequest {
+                ssh_authorized_keys: Some(vec![second.clone()]),
+                ..UpdatePoolRequest::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(updated.ssh_authorized_keys, vec![second.clone()]);
+        assert_eq!(updated.min_ready, 0, "omitted sizing is kept");
+
+        let resized = update_pool(
+            State(state.clone()),
+            rid(),
+            Path(created.id.to_string()),
+            ValidatedJson(UpdatePoolRequest {
+                min_ready: Some(0),
+                ..UpdatePoolRequest::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            resized.ssh_authorized_keys,
+            vec![second],
+            "omitted keys are kept"
+        );
+
+        let cleared = update_pool(
+            State(state.clone()),
+            rid(),
+            Path(created.id.to_string()),
+            ValidatedJson(UpdatePoolRequest {
+                ssh_authorized_keys: Some(Vec::new()),
+                ..UpdatePoolRequest::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert!(cleared.ssh_authorized_keys.is_empty());
     }
 }

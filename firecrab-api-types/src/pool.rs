@@ -42,6 +42,10 @@ pub struct CreatePoolRequest {
     pub max_size: u16,
     /// How long a lease lasts before its VM is deleted and replaced.
     pub lease_ttl_seconds: u32,
+    /// Extra OpenSSH public keys installed on every member at start,
+    /// alongside the per-VM operator key.
+    #[serde(default)]
+    pub ssh_authorized_keys: Vec<String>,
 }
 
 /// Body for `PATCH /api/pools/{id}`. Omitted fields keep their value; the
@@ -56,6 +60,10 @@ pub struct UpdatePoolRequest {
     /// Applies to leases acquired after the change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease_ttl_seconds: Option<u32>,
+    /// Replaces the pool's extra SSH public keys. An empty list removes
+    /// them. Applies to members started after the change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_authorized_keys: Option<Vec<String>>,
 }
 
 /// Where a pool member is in its single-use life.
@@ -124,6 +132,9 @@ pub struct PoolResponse {
     pub last_error: Option<String>,
     /// Creation time in Unix milliseconds.
     pub created_at_ms: u64,
+    /// Extra OpenSSH public keys installed on every member at start.
+    #[serde(default)]
+    pub ssh_authorized_keys: Vec<String>,
 }
 
 /// Where a lease is in its life.

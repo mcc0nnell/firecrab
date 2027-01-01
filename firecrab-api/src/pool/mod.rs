@@ -137,6 +137,7 @@ pub(crate) fn pool_response(
             .collect(),
         last_error: state.pools.last_error(row.id),
         created_at_ms: row.created_at_ms,
+        ssh_authorized_keys: row.ssh_authorized_keys.clone(),
     }
 }
 

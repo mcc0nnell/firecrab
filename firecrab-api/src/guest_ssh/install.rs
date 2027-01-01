@@ -15,21 +15,34 @@ use super::service::{GUEST_SSHD_DROPIN, GUEST_SSHD_SERVICE, sshd_dropin, sshd_se
 /// The launcher is written on every start, not only at import: a disk
 /// imported before Firecrab grew an sshd service would otherwise never get
 /// one, and nothing in the guest would ever listen on port 22.
+/// Writes the operator key only. Production starts use the with-keys variant.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn install_on_guest(
     rootfs: &Path,
     paths: &VmArtifactPaths,
+) -> Result<(), crate::rootfs::RootfsError> {
+    install_on_guest_with_keys(rootfs, paths, &[])
+}
+
+/// Like [`install_on_guest`], then appends `extra_keys` (already validated
+/// pool keys) to `/root/.ssh/authorized_keys` after the operator key.
+pub fn install_on_guest_with_keys(
+    rootfs: &Path,
+    paths: &VmArtifactPaths,
+    extra_keys: &[String],
 ) -> Result<(), crate::rootfs::RootfsError> {
     let ssh =
         ensure_vm_ssh_keys(paths).map_err(|error| crate::rootfs::RootfsError::Specialize {
             path: rootfs.to_owned(),
             detail: error.to_string(),
         })?;
-    let authorized = fs::read(&ssh.operator_public).map_err(|source| {
+    let operator = fs::read(&ssh.operator_public).map_err(|source| {
         crate::rootfs::RootfsError::Specialize {
             path: rootfs.to_owned(),
             detail: format!("read operator public key: {source}"),
         }
     })?;
+    let authorized = super::authorized_keys::authorized_keys_file(&operator, extra_keys);
     let host_priv =
         fs::read(&ssh.host_private).map_err(|source| crate::rootfs::RootfsError::Specialize {
             path: rootfs.to_owned(),
@@ -182,5 +195,35 @@ mod tests {
         assert!(script.contains("exec /usr/sbin/sshd -D"), "{script}");
         let stat = stat(&rootfs, super::super::GUEST_SSHD_SERVICE);
         assert!(stat.contains("Mode:  0755"), "{stat}");
+    }
+
+    /// Pool keys land after the operator key, one per line, and a later
+    /// start without them rewrites the file back to the operator key only.
+    #[test]
+    fn install_on_guest_appends_pool_keys_after_the_operator_key() {
+        let directory = tempdir().unwrap();
+        let rootfs = directory.path().join("rootfs.ext4");
+        guest_image(&rootfs);
+        let paths = artifacts(directory.path());
+
+        install_on_guest(&rootfs, &paths).unwrap();
+        let operator = cat(&rootfs, "/root/.ssh/authorized_keys");
+        let extra = vec![
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPoolKeyOne pecos-yeti-sandbox".to_owned(),
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPoolKeyTwo other".to_owned(),
+        ];
+
+        install_on_guest_with_keys(&rootfs, &paths, &extra).unwrap();
+
+        let written = cat(&rootfs, "/root/.ssh/authorized_keys");
+        let lines: Vec<&str> = written.lines().collect();
+        assert_eq!(lines.len(), 3, "{written}");
+        assert_eq!(lines[0], operator.trim_end());
+        assert_eq!(lines[1], extra[0]);
+        assert_eq!(lines[2], extra[1]);
+        assert!(stat(&rootfs, "/root/.ssh/authorized_keys").contains("Mode:  0600"));
+
+        install_on_guest(&rootfs, &paths).unwrap();
+        assert_eq!(cat(&rootfs, "/root/.ssh/authorized_keys"), operator);
     }
 }

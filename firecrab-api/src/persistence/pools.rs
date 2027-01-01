@@ -59,7 +59,7 @@ const CREATE_ACTIVE_LEASE_INDEX_SQL: &str = "CREATE UNIQUE INDEX IF NOT EXISTS \
 
 const POOL_COLUMNS: &str = "id, name, template, template_version, cpu, ram, disk_gb, \
     egress_policy, micro_network_id, storage_root, min_ready, max_size, lease_ttl_seconds, \
-    deleting, created_at_ms";
+    deleting, created_at_ms, ssh_authorized_keys";
 
 const LEASE_COLUMNS: &str =
     "id, pool_id, vm_id, state, idempotency_key, acquired_at_ms, expires_at_ms, ended_at_ms";
@@ -74,6 +74,23 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
         CREATE_ACTIVE_LEASE_INDEX_SQL,
     ] {
         conn.execute(sql, [])?;
+    }
+    migrate_ssh_authorized_keys_column(conn)?;
+    Ok(())
+}
+
+/// Adds the per-pool extra SSH public keys column to a `vm_pools` table
+/// created before it existed. Stored as a JSON array of authorized_keys
+/// lines; existing pools start with none.
+fn migrate_ssh_authorized_keys_column(conn: &Connection) -> rusqlite::Result<()> {
+    let has_column: bool = conn
+        .prepare("SELECT 1 FROM pragma_table_info('vm_pools') WHERE name = 'ssh_authorized_keys'")?
+        .exists([])?;
+    if !has_column {
+        conn.execute(
+            "ALTER TABLE vm_pools ADD COLUMN ssh_authorized_keys TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )?;
     }
     Ok(())
 }
@@ -130,6 +147,9 @@ pub(crate) struct PoolRow {
     pub deleting: bool,
     /// Creation time in Unix milliseconds.
     pub created_at_ms: u64,
+    /// Extra OpenSSH public keys written to every member's authorized_keys
+    /// on start, after the per-VM operator key.
+    pub ssh_authorized_keys: Vec<String>,
 }
 
 /// One VM owned by a pool.
@@ -179,7 +199,7 @@ impl Store {
         let result = self.lock().execute(
             &format!(
                 "INSERT INTO vm_pools ({POOL_COLUMNS}) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
             ),
             params![
                 pool.id.to_string(),
@@ -197,6 +217,7 @@ impl Store {
                 pool.lease_ttl_seconds,
                 pool.deleting,
                 pool.created_at_ms as i64,
+                encode_keys(&pool.ssh_authorized_keys),
             ],
         );
         match result {
@@ -222,6 +243,37 @@ impl Store {
     pub(crate) fn pool(&self, id: Uuid) -> Result<Option<PoolRow>, PoolStoreError> {
         let conn = self.lock();
         select_pool(&conn, id)
+    }
+
+    /// Replaces the pool's extra SSH public keys. False when the pool is gone.
+    pub(crate) fn update_pool_ssh_keys(
+        &self,
+        id: Uuid,
+        keys: &[String],
+    ) -> Result<bool, PoolStoreError> {
+        let changed = self.lock().execute(
+            "UPDATE vm_pools SET ssh_authorized_keys = ?2 WHERE id = ?1",
+            params![id.to_string(), encode_keys(keys)],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Extra SSH public keys of the pool that owns `vm_id`, or an empty list
+    /// when the VM is not a pool member.
+    pub(crate) fn pool_ssh_keys_for_vm(&self, vm_id: Uuid) -> Result<Vec<String>, PoolStoreError> {
+        let conn = self.lock();
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT p.ssh_authorized_keys FROM vm_pool_members m \
+                 JOIN vm_pools p ON p.id = m.pool_id WHERE m.vm_id = ?1",
+                params![vm_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match stored {
+            None => Ok(Vec::new()),
+            Some(stored) => decode_keys(&vm_id.to_string(), &stored),
+        }
     }
 
     /// Replaces the pool's sizing and TTL. `false` when the pool is gone.
@@ -560,6 +612,7 @@ fn pool_row(row: &Row<'_>) -> rusqlite::Result<Result<PoolRow, PoolStoreError>> 
             lease_ttl_seconds: row.get(12)?,
             deleting: row.get(13)?,
             created_at_ms: row.get::<_, i64>(14)? as u64,
+            ssh_authorized_keys: decode_keys(&id, &row.get::<_, String>(15)?)?,
         })
     })())
 }
@@ -600,6 +653,17 @@ fn lease_row(row: &Row<'_>) -> rusqlite::Result<Result<LeaseRow, PoolStoreError>
             ended_at_ms,
         })
     })())
+}
+
+fn encode_keys(keys: &[String]) -> String {
+    serde_json::to_string(keys).unwrap_or_else(|_| "[]".to_owned())
+}
+
+fn decode_keys(id: &str, stored: &str) -> Result<Vec<String>, PoolStoreError> {
+    serde_json::from_str(stored).map_err(|error| PoolStoreError::Corrupt {
+        id: id.to_owned(),
+        reason: format!("invalid ssh_authorized_keys: {error}"),
+    })
 }
 
 fn decode_id(row_id: &str, value: &str) -> Result<Uuid, PoolStoreError> {
@@ -681,6 +745,7 @@ mod tests {
             lease_ttl_seconds: 600,
             deleting: false,
             created_at_ms: 1,
+            ssh_authorized_keys: Vec::new(),
         }
     }
 
@@ -713,7 +778,7 @@ mod tests {
         let row = pool("ci");
         store(directory.path()).insert_pool(&row).unwrap();
 
-        let reopened = store(directory.path());
+        let reopened = self::store(directory.path());
 
         assert_eq!(reopened.pool(row.id).unwrap(), Some(row.clone()));
         assert_eq!(reopened.list_pools().unwrap(), vec![row]);
@@ -954,5 +1019,42 @@ mod tests {
 
         assert_eq!(pruned, 1);
         assert_eq!(store.pool_leases(row.id).unwrap(), vec![active]);
+    }
+
+    #[test]
+    fn pool_ssh_keys_round_trip_update_and_follow_membership() {
+        let directory = tempdir().unwrap();
+        let store = store(directory.path());
+        let mut row = pool("keys");
+        row.ssh_authorized_keys = vec!["ssh-ed25519 AAAA one".to_owned()];
+        store.insert_pool(&row).unwrap();
+        assert_eq!(
+            store.pool(row.id).unwrap().unwrap().ssh_authorized_keys,
+            row.ssh_authorized_keys
+        );
+        let vm = member(&store, row.id, PoolMemberState::Ready, 1);
+        assert_eq!(
+            store.pool_ssh_keys_for_vm(vm).unwrap(),
+            row.ssh_authorized_keys
+        );
+        assert!(
+            store
+                .pool_ssh_keys_for_vm(Uuid::from_u128(999))
+                .unwrap()
+                .is_empty()
+        );
+
+        assert!(store.update_pool_ssh_keys(row.id, &[]).unwrap());
+        assert!(store.pool_ssh_keys_for_vm(vm).unwrap().is_empty());
+        drop(store);
+        let reopened = self::store(directory.path());
+        assert!(
+            reopened
+                .pool(row.id)
+                .unwrap()
+                .unwrap()
+                .ssh_authorized_keys
+                .is_empty()
+        );
     }
 }

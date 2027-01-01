@@ -487,13 +487,34 @@ deleted, and replaced; its disk is never handed to another caller. Pools are hos
 - `name` (1–40 characters), `template`, `cpu`, `ram`, `diskGb`, `microNetworkId`
 - optional `egressPolicy`, `storageRoot`
 - `minReady` (0 to `maxSize`), `maxSize` (1–32), `leaseTtlSeconds` (60–604800)
+- optional `sshAuthorizedKeys`: extra OpenSSH public keys (at most 32) written to
+  `/root/.ssh/authorized_keys` on every member, after the per-VM operator key
 - The VM spec is validated like `POST /api/vms`
 - The pool pins the image version `template` resolves to at creation; image and spec stay fixed
 - Image deletion and kernel replacement return `409 in_use` while any pool references the image,
   including a pool with no members. Delete the pool first
 
-`PATCH /api/pools/{id}` changes `minReady`, `maxSize`, and `leaseTtlSeconds`. A new TTL applies to
-later leases. Lowering a limit drains the newest unleased members.
+`PATCH /api/pools/{id}` changes `minReady`, `maxSize`, `leaseTtlSeconds`, and `sshAuthorizedKeys`.
+A new TTL applies to later leases. Lowering a limit drains the newest unleased members.
+
+Extra SSH keys:
+
+- Each entry is one authorized_keys line: `TYPE BASE64 [COMMENT]`, with `TYPE` one of
+  `ssh-ed25519`, `ssh-rsa`, `ssh-dss`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`,
+  `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`, or `sk-ecdsa-sha2-nistp256@openssh.com`
+- The base64 data must decode to a key blob whose embedded type matches `TYPE`
+- authorized_keys options (for example `command=` or `from=`), private keys, embedded newlines,
+  and control characters are rejected with `400` and a `sshAuthorizedKeys` field error
+- Duplicate keys (same key data, any comment) are stored once, keeping the first
+- Keys are read when a member starts. Running members keep the keys they booted with; members
+  created or replaced afterwards get the current list. On `PATCH`, omitting `sshAuthorizedKeys`
+  keeps the list and `[]` removes it
+- The keys are returned on pool responses as `sshAuthorizedKeys`
+
+In the CLI, `--ssh-authorized-key` may be repeated and is combined with the lines of `--ssh-authorized-keys-file`
+(blank lines and `#` comments skipped). On `pool update`, these options replace the pool's extra
+key list, and `--clear-ssh-authorized-keys` removes every extra key. The keys apply to members
+that start after the change.
 
 Acquire:
 
