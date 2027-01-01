@@ -501,7 +501,7 @@ Extra SSH keys:
 
 - Each entry is one authorized_keys line: `TYPE BASE64 [COMMENT]`, with `TYPE` one of
   `ssh-ed25519`, `ssh-rsa`, `ssh-dss`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`,
-  `ecdsa-sha2-nistp521`, `sk-ssh-ed25519`openssh.com`, or `sk-ecdsa-sha2-nistp256`openssh.com`
+  `ecdsa-sha2-nistp521`, `sk-ssh-ed25519@openssh.com`, or `sk-ecdsa-sha2-nistp256@openssh.com`
 - The base64 data must decode to a key blob whose embedded type matches `TYPE`
 - authorized_keys options (for example `command=` or `from=`), private keys, embedded newlines,
   and control characters are rejected with `400` and a `sshAuthorizedKeys` field error
@@ -510,6 +510,11 @@ Extra SSH keys:
   created or replaced afterwards get the current list. On `PATCH`, omitting `sshAuthorizedKeys`
   keeps the list and `[]` removes it
 - The keys are returned on pool responses as `sshAuthorizedKeys`
+
+In the CLI, `--ssh-authorized-key` may be repeated and is combined with the lines of `--ssh-authorized-keys-file`
+(blank lines and `#` comments skipped). On `pool update`, these options replace the pool's extra
+key list, and `--clear-ssh-authorized-keys` removes every extra key. The keys apply to members
+that start after the change.
 
 Acquire:
 

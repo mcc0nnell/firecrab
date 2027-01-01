@@ -284,12 +284,7 @@ Use [pause/resume operations](../guides/operations.md#pause-and-resume-a-microvm
 
 `POOL` is a pool UUID or name. `pool acquire --idempotency-key KEY` makes a retry return the same
 lease instead of a second VM; the printed lease names the `firecrab vm console` command for its VM.
-See [API: Pools](api.md#pools) for sizing, TTL, and release rules.
-
-`--ssh-authorized-key` may be repeated and is combined with the lines of `--ssh-authorized-keys-file`
-(blank lines and `#` comments skipped). On `pool update`, these options replace the pool's extra
-key list, and `--clear-ssh-authorized-keys` removes every extra key. The keys apply to members
-that start after the change.
+See [API: Pools](api.md#pools) for sizing, TTL, release rules, and SSH key options.
 
 Pool acquire always sends an idempotency key. If `--idempotency-key` is omitted, the CLI generates
 one. On failure it prints a retry command with that key; use it to recover the same lease.
