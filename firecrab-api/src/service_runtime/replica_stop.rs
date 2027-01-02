@@ -211,7 +211,7 @@ mod tests {
 
         let helper = helper(root, &{
             let mut template = crate::service_runtime::deploy::tests::journal();
-            template.update.as_mut().unwrap().previous = Box::new(record.clone());
+            *template.update.as_mut().unwrap().previous = record.clone();
             template
         })
         .await;
