@@ -228,8 +228,4 @@ def run_recovery(api, wait_for, traffic, network, spec_a, port, evidence):
         diag.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(Exception):
             diag.joinpath("replica-recovery-trace.jsonl").write_bytes(trace_path.read_bytes())
-        with contextlib.suppress(Exception):
-            source = Path("/run/firecrab-ingress/access.log")
-            if source.exists():
-                diag.joinpath("access.log").write_bytes(source.read_bytes())
         assert not errors, errors

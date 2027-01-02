@@ -115,8 +115,29 @@ class DeployQaTests(unittest.TestCase):
             with self.subTest(failed=failed), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 tool = root / "busybox"
-                tool.write_text('#!/bin/sh\ntouch "$STARTED"\nwhile [ ! -e "$RELEASE" ]; do sleep .01; done\n'
-                                'if [ "$FAILED" = 1 ]; then exit 1; fi\nprintf "old\\n"\n')
+                tool.write_text(
+                    "#!/bin/sh\n"
+                    "case \"$1\" in\n"
+                    "  ip|hostname|awk|cut|head|sed|tr|rm) exit 0 ;;\n"
+                    "  mktemp) echo /tmp/fc-test-wget.$$; exit 0 ;;\n"
+                    "  wget)\n"
+                    "    shift\n"
+                    "    log=\n"
+                    "    while [ $# -gt 0 ]; do\n"
+                    "      if [ \"$1\" = -o ]; then log=$2; shift 2; continue; fi\n"
+                    "      shift\n"
+                    "    done\n"
+                    "    touch \"$STARTED\"\n"
+                    "    while [ ! -e \"$RELEASE\" ]; do sleep .01; done\n"
+                    "    if [ -n \"$log\" ]; then\n"
+                    "      printf '  HTTP/1.1 200 OK\\r\\n  X-Firecrab-Replica: 172.30.0.8\\r\\n' > \"$log\"\n"
+                    "    fi\n"
+                    "    if [ \"$FAILED\" = 1 ]; then exit 1; fi\n"
+                    "    printf 'old\\n'\n"
+                    "    ;;\n"
+                    "  *) exit 0 ;;\n"
+                    "esac\n"
+                )
                 tool.chmod(0o755)
                 started, release = root / "started", root / "release"
                 environment = dict(os.environ, STARTED=str(started), RELEASE=str(release), FAILED=str(int(failed)))
@@ -132,7 +153,7 @@ class DeployQaTests(unittest.TestCase):
                     release.touch()
                     output, error = process.communicate(timeout=3)
                 self.assertEqual(process.returncode, 0, error)
-                expected = b'Status: 502 Bad Gateway\r\nContent-Type: text/plain\r\n\r\nunavailable\n' if failed else b'Content-Type: text/plain\r\n\r\nold\n'
+                expected = b"Status: 502 Bad Gateway\r\nX-Firecrab-Replica: \r\nX-Firecrab-Inner-Replica: none\r\nX-Firecrab-Inner-Status: none\r\nX-Firecrab-Inner-Error: \r\nContent-Type: text/plain\r\n\r\nunavailable\n" if failed else b"X-Firecrab-Replica: \r\nX-Firecrab-Inner-Replica: none\r\nX-Firecrab-Inner-Status: none\r\nContent-Type: text/plain\r\n\r\nold\n"
                 self.assertEqual(output, expected)
 
     def test_recovery_reads_the_network_detail_response_before_creating_resources(self):
