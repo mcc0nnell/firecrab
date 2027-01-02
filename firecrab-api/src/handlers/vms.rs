@@ -1423,7 +1423,8 @@ async fn stop_vm_inner(
     // A service replica must leave Nginx, and old workers must drain, before
     // the guest is signalled. Otherwise requests routed to it, including
     // guest calls through the internal route, can fail with HTTP 502.
-    if let Err(error) = crate::service_runtime::replica_stop::withdraw_before_stop(&state, id).await {
+    if let Err(error) = crate::service_runtime::replica_stop::withdraw_before_stop(&state, id).await
+    {
         tracing::warn!(vm_id = %id, %error, "could not withdraw service replica before stop");
         set_memory_state(&state, id, previous);
         let restored = state

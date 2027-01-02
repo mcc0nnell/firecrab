@@ -75,14 +75,19 @@ async fn replace(
 /// the routes, Ok(false) when nothing needed changing.
 pub(crate) async fn withdraw_before_stop(state: &AppState, vm_id: Uuid) -> Result<bool, String> {
     let store = state.store.clone();
-    let Some(record) = database(Uuid::new_v4(), move || store.service_deployment_for_vm(vm_id))
-        .await
-        .map_err(|_| "Could not read service ownership before stopping a replica".to_owned())?
+    let Some(record) = database(Uuid::new_v4(), move || {
+        store.service_deployment_for_vm(vm_id)
+    })
+    .await
+    .map_err(|_| "Could not read service ownership before stopping a replica".to_owned())?
     else {
         return Ok(false);
     };
     if !matches!(record.phase, ServicePhase::Running | ServicePhase::Degraded)
-        || record.update.as_ref().is_some_and(|update| !update.completed)
+        || record
+            .update
+            .as_ref()
+            .is_some_and(|update| !update.completed)
         || recovery::pending(&record)
         || !(record.spec.domain.is_some() || record.internal_route_owned)
     {
@@ -105,7 +110,10 @@ pub(crate) async fn withdraw_before_stop(state: &AppState, vm_id: Uuid) -> Resul
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let Some(route) = routes.iter().find(|route| route.upstreams.contains(&target)) else {
+    let Some(route) = routes
+        .iter()
+        .find(|route| route.upstreams.contains(&target))
+    else {
         return Ok(false);
     };
     let current = route.upstreams.clone();
@@ -142,9 +150,11 @@ pub(crate) async fn withdraw_before_stop(state: &AppState, vm_id: Uuid) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::handlers::vms::test_support::{record, seed_vm, test_state_with_binary};
+    use crate::firecracker::test_support::{
+        SERVE_LOOP, fake_firecracker, process_alive, short_tempdir,
+    };
     use crate::handlers::vms::stop_vm;
-    use crate::firecracker::test_support::{fake_firecracker, process_alive, short_tempdir, SERVE_LOOP};
+    use crate::handlers::vms::test_support::{record, seed_vm, test_state_with_binary};
     use crate::service_runtime::deploy::tests::helper;
     use axum::extract::{Path as AxumPath, State};
     use firecrab_api_types::ServiceInstance;
@@ -173,7 +183,10 @@ mod tests {
         .await
         .expect("start replica");
         assert_eq!(started.state, VmState::Running);
-        let ipv4 = started.ipv4.clone().expect("started replica has an address");
+        let ipv4 = started
+            .ipv4
+            .clone()
+            .expect("started replica has an address");
         let pid = state.processes.lock().unwrap().get(&vm.id).unwrap().pid as i32;
 
         let deployment = crate::service_runtime::deploy::tests::journal();
@@ -284,7 +297,9 @@ mod tests {
         assert_eq!(stopped.state, VmState::Stopped);
         let routes = helper.config.lock().unwrap().routes.clone();
         assert!(
-            routes.iter().all(|route| !route.upstreams.contains(&target)),
+            routes
+                .iter()
+                .all(|route| !route.upstreams.contains(&target)),
             "stopped replica remained routed: {routes:?}"
         );
         assert!(
