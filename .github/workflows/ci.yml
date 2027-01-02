@@ -932,8 +932,8 @@ jobs:
         if: always()
         run: |
           mkdir -p target/qa/replica-diag
-          sudo journalctl --no-pager -o cat | grep "firecrab_access:" > target/qa/replica-diag/access.log || true
-          sudo journalctl -u firecrab-ingress.service --no-pager -o short-iso > target/qa/replica-diag/ingress.journal || true
+          sudo journalctl --no-pager -o cat | grep "firecrab_access:" | sudo tee target/qa/replica-diag/access.log >/dev/null || true
+          sudo journalctl -u firecrab-ingress.service --no-pager -o short-iso | sudo tee target/qa/replica-diag/ingress.journal >/dev/null || true
           sudo cp -a target/qa/replica-recovery-trace.jsonl target/qa/replica-diag/replica-recovery-trace.jsonl || true
           sudo cp -a target/qa/secret-rotation.json target/qa/replica-diag/secret-rotation.json || true
           sudo chown -R "$(id -u):$(id -g)" target/qa/replica-diag || true
