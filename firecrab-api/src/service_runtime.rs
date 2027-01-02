@@ -30,6 +30,7 @@ mod domain;
 mod internal;
 pub(crate) mod queue;
 pub(crate) mod recovery;
+pub(crate) mod replica_stop;
 pub(crate) mod secrets;
 
 /// Validate deployment settings, persist a queued snapshot and start background work.
