@@ -96,6 +96,7 @@ async fn reset_dead_upstream_retries_without_cutting_healthy_requests() {
         std::env::var("FIRECRAB_SOCKET_RESET_QA").as_deref(),
         Ok("1")
     );
+    std::fs::create_dir_all("/run/firecrab-ingress").unwrap();
     let nginx = std::fs::canonicalize(std::env::var("FIRECRAB_TEST_INGRESS").unwrap()).unwrap();
     let tag = Uuid::new_v4().as_bytes()[0];
     let dead: IpAddr = format!("127.216.{tag}.2").parse().unwrap();
