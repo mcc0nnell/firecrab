@@ -1420,6 +1420,27 @@ async fn stop_vm_inner(
     // rejects other lifecycle requests while we wait without the lock.
     drop(workspace_claim);
     drop(guard);
+    // A service replica must leave Nginx, and old workers must drain, before
+    // the guest is signalled. Otherwise requests routed to it, including
+    // guest calls through the internal route, can fail with HTTP 502.
+    if let Err(error) = crate::service_runtime::replica_stop::withdraw_before_stop(&state, id).await {
+        tracing::warn!(vm_id = %id, %error, "could not withdraw service replica before stop");
+        set_memory_state(&state, id, previous);
+        let restored = state
+            .vms
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&id)
+            .cloned();
+        if let Some(vm) = restored {
+            let _ = persist_update(&state, &vm, request_id.0).await;
+        }
+        return Err(AppError::conflict(
+            "replica_route_withdrawal_failed",
+            "Could not withdraw this service replica from Nginx before stopping it; VM retained",
+            request_id.0,
+        ));
+    }
     let entry = state
         .processes
         .lock()

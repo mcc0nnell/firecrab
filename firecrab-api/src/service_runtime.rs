@@ -29,6 +29,7 @@ pub(crate) mod deploy;
 mod domain;
 mod internal;
 pub(crate) mod queue;
+pub(crate) mod replica_stop;
 pub(crate) mod recovery;
 pub(crate) mod secrets;
 
