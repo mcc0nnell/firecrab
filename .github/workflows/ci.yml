@@ -928,6 +928,26 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      - name: Collect replica recovery diagnostics
+        if: always()
+        run: |
+          mkdir -p target/qa/replica-diag
+          sudo cp -a /run/firecrab-ingress/access.log target/qa/replica-diag/access.log || true
+          sudo journalctl -u firecrab-ingress.service --no-pager -o short-iso > target/qa/replica-diag/ingress.journal || true
+          sudo cp -a target/qa/replica-recovery-trace.jsonl target/qa/replica-diag/replica-recovery-trace.jsonl || true
+          sudo cp -a target/qa/secret-rotation.json target/qa/replica-diag/secret-rotation.json || true
+          sudo chown -R "$(id -u):$(id -g)" target/qa/replica-diag || true
+          ls -l target/qa/replica-diag || true
+
+      - name: Retain replica recovery diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: replica-recovery-diag-${{ github.run_attempt }}
+          path: target/qa/replica-diag
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Chromium E2E with real guest boot and dual-stack SSH
         if: ${{ !cancelled() && steps.guest-kernel.outcome == 'success' }}
         timeout-minutes: 30

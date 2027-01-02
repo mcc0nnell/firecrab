@@ -85,7 +85,9 @@ case "$PASSWORD" in
   qa-secret-v2) reply=latest ;;
   *) if [ "$UNRELATED" = 1 ]; then reply=unrelated; else reply=invalid; fi ;;
 esac
-printf 'Content-Type: text/plain\\r\\nContent-Length: %s\\r\\n\\r\\n%s\\n' "$((${#reply} + 1))" "$reply"
+replica=$(/bin/busybox ip -4 -o addr show scope global 2>/dev/null | /bin/busybox awk '{print $4}' | /bin/busybox cut -d/ -f1 | /bin/busybox head -n 1)
+[ -n "$replica" ] || replica=$(/bin/busybox hostname 2>/dev/null || echo unknown)
+printf 'X-Firecrab-Replica: %s\\r\\nContent-Type: text/plain\\r\\nContent-Length: %s\\r\\n\\r\\n%s\\n' "$replica" "$((${#reply} + 1))" "$reply"
 """,
             "rotation-health": """#!/bin/sh
 case "$PASSWORD:$UNRELATED" in
@@ -103,11 +105,22 @@ printf 'Content-Type: text/plain\\r\\n\\r\\nobserved\\n'
 printf 'Content-Type: text/plain\\r\\n\\r\\n%s|%s|%s\\n' "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_EXPORTER_OTLP_PROTOCOL" "$OTEL_SERVICE_NAME"
 """,
             "internal-call": """#!/bin/sh
-reply=$(/bin/busybox wget -q -O - "http://$SELF_INTERNAL/cgi-bin/rotation") || {
-  printf 'Status: 502 Bad Gateway\\r\\nContent-Type: text/plain\\r\\n\\r\\nunavailable\\n'
+replica=$(/bin/busybox ip -4 -o addr show scope global 2>/dev/null | /bin/busybox awk '{print $4}' | /bin/busybox cut -d/ -f1 | /bin/busybox head -n 1)
+[ -n "$replica" ] || replica=$(/bin/busybox hostname 2>/dev/null || echo unknown)
+log=$(/bin/busybox mktemp /tmp/fc-wget.XXXXXX 2>/dev/null || echo /tmp/fc-wget.$$)
+reply=$(/bin/busybox wget -S -O - -o "$log" "http://$SELF_INTERNAL/cgi-bin/rotation")
+rc=$?
+inner=$(/bin/busybox sed -n 's/^[[:space:]]*[Xx]-[Ff]irecrab-[Rr]eplica:[[:space:]]*//p' "$log" | /bin/busybox tr -d '\\r' | /bin/busybox head -n 1)
+status=$(/bin/busybox sed -n 's/^[[:space:]]*HTTP\\/[0-9.]* \([0-9][0-9][0-9]\).*/\\1/p' "$log" | /bin/busybox head -n 1)
+err=$(/bin/busybox tr '\\r\\n' '  ' < "$log" | /bin/busybox cut -c1-180)
+/bin/busybox rm -f "$log"
+[ -n "$inner" ] || inner=none
+[ -n "$status" ] || status=none
+if [ "$rc" -ne 0 ]; then
+  printf 'Status: 502 Bad Gateway\\r\\nX-Firecrab-Replica: %s\\r\\nX-Firecrab-Inner-Replica: %s\\r\\nX-Firecrab-Inner-Status: %s\\r\\nX-Firecrab-Inner-Error: %s\\r\\nContent-Type: text/plain\\r\\n\\r\\nunavailable\\n' "$replica" "$inner" "$status" "$err"
   exit 0
-}
-printf 'Content-Type: text/plain\\r\\n\\r\\n%s\\n' "$reply"
+fi
+printf 'X-Firecrab-Replica: %s\\r\\nX-Firecrab-Inner-Replica: %s\\r\\nX-Firecrab-Inner-Status: %s\\r\\nContent-Type: text/plain\\r\\n\\r\\n%s\\n' "$replica" "$inner" "$status" "$reply"
 """,
         }
         for name, script in scripts.items():

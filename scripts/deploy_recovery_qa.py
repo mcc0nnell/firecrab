@@ -1,12 +1,14 @@
 """Real replica exit, unhealthy application, replacement and restart acceptance."""
 
 import concurrent.futures
+import http.client
 import contextlib
 import json
 import subprocess
 import threading
 import time
 import uuid
+from pathlib import Path
 
 
 def run_recovery(api, wait_for, traffic, network, spec_a, port, evidence):
@@ -46,26 +48,60 @@ def run_recovery(api, wait_for, traffic, network, spec_a, port, evidence):
         service["initial"] = wait_for(lambda: ready(service), timeout=180)
         return service
 
+    trace_path = Path("target/qa/replica-recovery-trace.jsonl")
+    trace_path.parent.mkdir(parents=True, exist_ok=True)
+    trace_lock = threading.Lock()
+    trace_file = trace_path.open("w")
+
+    def record_trace(entry):
+        with trace_lock:
+            trace_file.write(json.dumps(entry, sort_keys=True) + "\n")
+            trace_file.flush()
+
+    def request_detail(domain, path):
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as connection:
+            connection.request("GET", path, headers={"Host": domain})
+            response = connection.getresponse()
+            body = response.read().decode().strip()
+            headers = {name.lower(): value for name, value in response.getheaders()}
+            return response.status, body, headers
+
     def load(service, internal=False):
         domain = service["spec"]["domain"]
         key = domain + ("/guest-internal" if internal else "")
         metrics["requests"][key] = 0
         while not stop.is_set():
             request_started = round(time.monotonic() - started, 2)
+            headers = {}
             try:
-                response = traffic("127.0.0.1", port, domain, "/cgi-bin/internal-call" if internal else "/cgi-bin/rotation")
+                status, body, headers = request_detail(domain, "/cgi-bin/internal-call" if internal else "/cgi-bin/rotation")
+                response = (status, body)
                 if response != (200, "old"):
                     raise AssertionError(repr(response))
             except Exception as error:
+                response = None
                 if len(metrics["httpFailures"]) < 10:
-                    metrics["httpFailures"].append({"domain": domain, "channel": key,
+                    failure = {"domain": domain, "channel": key,
                         "stage": metrics.get("currentStage"), "elapsedSeconds": round(time.monotonic() - started, 2),
                         "startedSeconds": request_started,
-                        "error": str(error)})
+                        "error": str(error),
+                        "replica": headers.get("x-firecrab-replica"),
+                        "innerReplica": headers.get("x-firecrab-inner-replica"),
+                        "innerStatus": headers.get("x-firecrab-inner-status"),
+                        "innerError": headers.get("x-firecrab-inner-error")}
+                    metrics["httpFailures"].append(failure)
                     if "ingressAtFailure" not in metrics:
                         result = subprocess.run(["journalctl", "-u", "firecrab-ingress.service", "--no-pager", "-n", "40", "-o", "cat"],
                                                 capture_output=True, text=True, timeout=3)
                         metrics["ingressAtFailure"] = result.stdout
+            record_trace({"domain": domain, "channel": key, "stage": metrics.get("currentStage"),
+                          "startedSeconds": request_started,
+                          "elapsedSeconds": round(time.monotonic() - started, 2),
+                          "replica": headers.get("x-firecrab-replica"),
+                          "innerReplica": headers.get("x-firecrab-inner-replica"),
+                          "innerStatus": headers.get("x-firecrab-inner-status"),
+                          "innerError": headers.get("x-firecrab-inner-error"),
+                          "ok": response == (200, "old") if response is not None else False})
             metrics["requests"][key] += 1
             stop.wait(metrics["requestIntervalSeconds"])
 
@@ -87,6 +123,13 @@ def run_recovery(api, wait_for, traffic, network, spec_a, port, evidence):
                 thread.start()
         original = main["initial"]
         unrelated_ids = ids(unrelated["initial"])
+        metrics["replicas"] = {
+            "main": {"domain": main["spec"]["domain"], "name": main["spec"]["name"],
+                     "instances": [{"vmId": item["vmId"], "ipv4": item.get("ipv4")} for item in original["instances"]]},
+            "unrelated": {"domain": unrelated["spec"]["domain"], "name": unrelated["spec"]["name"],
+                          "instances": [{"vmId": item["vmId"], "ipv4": item.get("ipv4")} for item in unrelated["initial"]["instances"]]},
+        }
+        record_trace({"event": "replicas", **metrics["replicas"]})
         victim = original["instances"][0]["vmId"]
         metrics["currentStage"] = "restart after VM exit"
         metrics["exitInjectionSeconds"] = round(time.monotonic() - started, 2)
@@ -179,4 +222,14 @@ def run_recovery(api, wait_for, traffic, network, spec_a, port, evidence):
                 errors.append(str(error))
         metrics["cleanupErrors"] = errors
         metrics["elapsedSeconds"] = round(time.monotonic() - started, 2)
+        with contextlib.suppress(Exception):
+            trace_file.close()
+        diag = Path("target/qa/replica-diag")
+        diag.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(Exception):
+            diag.joinpath("replica-recovery-trace.jsonl").write_bytes(trace_path.read_bytes())
+        with contextlib.suppress(Exception):
+            source = Path("/run/firecrab-ingress/access.log")
+            if source.exists():
+                diag.joinpath("access.log").write_bytes(source.read_bytes())
         assert not errors, errors
